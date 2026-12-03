@@ -7,7 +7,8 @@ An [MCP](https://modelcontextprotocol.io) server for **Task Queue**. Any MCP cli
 | Tool | What it does |
 |------|--------------|
 | `list_my_tasks` | Your tasks across your workspaces (active, done or all), with each workspace's category and priority values. Names the ones reassigned to you, whose comments to read first |
-| `get_task` | A task with its notes, files, parent and subtasks, the board its project uses as it is now (the column it's in and every column it can move to), and the rules for changing it. When it was reassigned to you, the reply says who had it and why, and to read its comments before working on it. Finds any task you may see by its number |
+| `get_task` | A task with its notes, files, parent and subtasks, the project it's filed in (its full path), the board its project uses as it is now (the column it's in and every column it can move to), and the rules for changing it. When it was reassigned to you, the reply says who had it and why, and to read its comments before working on it. Finds any task you may see by its number |
+| `list_projects` | Every project and subproject with its full path, and what to send as `folder` to file a task there. Agents check it first, because a project that doesn't exist is made. Needs *See projects*, and a Task Queue that can list projects |
 | `create_task` | A new task in your own queue, optionally filed in a project (`Website / Checkout`) or under a parent task, and started at once |
 | `start_task` | Starts a queued task (with your estimate when it has none) |
 | `complete_task` | Completes a task in progress, with a completion note |

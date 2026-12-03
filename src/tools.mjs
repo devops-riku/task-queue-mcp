@@ -34,8 +34,11 @@ const handoff = (doc) => (doc.reassigned ? ` ${doc.reassigned.note}` : '');
 const boardLine = (doc) => {
   const b = doc.board;
   if (!b?.columns?.length) return '';
-  return ` On the ${b.name} board${b.column ? `, in ${b.column}` : ''}; its columns: ${b.columns.join(', ')}.`;
+  return ` On the ${b.path ?? b.name} board${b.column ? `, in ${b.column}` : ''}; its columns: ${b.columns.join(', ')}.`;
 };
+/** Where a task is filed, in full. Older servers, and people who can't see projects, have none. */
+const filed = (doc) => (doc.project ? ` Filed in ${doc.project}.` : '');
+const FOLDER = 'the folder value list_projects gives for it, e.g. "Website / Checkout": call that first, since a project that doesn’t exist is made. One name is always a top-level project, so a subproject takes its whole path.';
 const handedOver = (tasks) =>
   tasks
     .filter((t) => t.reassigned)
@@ -85,13 +88,35 @@ export function registerTools(server, client) {
     {
       title: 'Read a task',
       description:
-        'A task with its description, notes (comments), files, parent and subtasks, board (the board its project uses now: its name, the column the task is in, and every column move_task can name), and how_to_update: the rules for changing it in its current state. reassigned is set when it reached its assignee from someone else’s queue: then read its comments before working on it, since they say what was done and found before the hand-off. Finds any task you may see by its number (pool tasks too, with View all tasks).',
+        'A task with its description, notes (comments), files, parent and subtasks, project (the full path it’s filed under), board (the board its project uses now: its name, the column the task is in, and every column move_task can name), and how_to_update: the rules for changing it in its current state. reassigned is set when it reached its assignee from someone else’s queue: then read its comments before working on it, since they say what was done and found before the hand-off. Finds any task you may see by its number (pool tasks too, with View all tasks).',
       inputSchema: { task },
       annotations: READ,
     },
     guard(async (args) => {
       const doc = await call('GET', `/my/tasks/${await taskId(args.task)}`);
       return reply(`${label(doc)} is ${doc.task.status.toLowerCase().replace('_', ' ')}.${boardLine(doc)}${handoff(doc)}`, doc);
+    }),
+  );
+
+  server.registerTool(
+    'list_projects',
+    {
+      title: 'List projects',
+      description:
+        'Every project and subproject in your workspaces, in tree order (needs See projects). For each: path (its full path), folder (what to send as folder to file a task there; null when a slash in a name means no path reaches it), parent, board (the project whose board its tasks show on) and is_default (where tasks go without a folder). Call it before naming a folder in create_task or move_task.',
+      inputSchema: {
+        workspace_id: z.string().uuid().optional().describe('Only this workspace; defaults to TASK_QUEUE_WORKSPACE.'),
+      },
+      annotations: READ,
+    },
+    guard(async ({ workspace_id = settings.workspace }) => {
+      const query = workspace_id ? `?${new URLSearchParams({ workspace_id })}` : '';
+      const data = await call('GET', `/my/projects${query}`).catch((err) => {
+        // A workspace that isn't yours is a 404 too, and says so.
+        if (err.status === 404 && !/workspace/i.test(err.message)) err.message = 'This Task Queue can’t list projects through the API yet. Ask the person for the project’s exact path.';
+        throw err;
+      });
+      return reply(`${data.projects.length} project${data.projects.length === 1 ? '' : 's'}.`, data);
     }),
   );
 
@@ -108,7 +133,7 @@ export function registerTools(server, client) {
         acceptance_criteria: z.string().max(20000).optional(),
         priority: z.string().optional(),
         estimate_minutes: z.number().int().min(1).optional().describe('How long the work takes, in whole minutes.'),
-        folder: z.string().max(400).optional().describe('The project to file it in, or a path like "Website / Checkout". Made if missing.'),
+        folder: z.string().max(400).optional().describe(`The project to file it in: ${FOLDER}`),
         parent: z.string().optional().describe('Make it a subtask of this task (number or id). Needs Edit tasks.'),
         workspace_id: z.string().uuid().optional().describe('Needed when you belong to several workspaces; defaults to TASK_QUEUE_WORKSPACE.'),
         planned_start_at: time('When work is planned to start').optional(),
@@ -124,7 +149,7 @@ export function registerTools(server, client) {
       if (!body.category) throw Object.assign(new Error('Give a category value (list_my_tasks lists each workspace’s), or set TASK_QUEUE_CATEGORY.'), { code: 'CATEGORY_REQUIRED' });
       let doc = await call('POST', '/my/tasks', body);
       if (start) doc = await call('POST', `/my/tasks/${doc.link.url.split('/').pop()}`, { started_at: doc.task.queue_entered_at ?? now() });
-      return reply(`Created ${label(doc)}${start ? ', started' : ''}.`, doc);
+      return reply(`Created ${label(doc)}${start ? ', started' : ''}.${filed(doc)}`, doc);
     }),
   );
 
@@ -210,7 +235,7 @@ export function registerTools(server, client) {
       inputSchema: {
         task,
         column: z.string().min(1).max(80).optional(),
-        folder: z.string().min(1).max(400).optional().describe('A project, or a path like "Website / Checkout".'),
+        folder: z.string().min(1).max(400).optional().describe(`The project to file it in: ${FOLDER}`),
         reason: reason.optional().describe('Why: for Blocked and handing back. With Done, the completion note.'),
       },
       annotations: WRITE,
@@ -221,7 +246,7 @@ export function registerTools(server, client) {
       const status = doc.task.status.toLowerCase().replace('_', ' ');
       // The column only when it says more than the status (an own column like "For QA", or a renamed one).
       const column = doc.board?.column && doc.board.column.toLowerCase() !== status ? `, in the ${doc.board.column} column` : '';
-      return reply(`Moved ${label(doc)}. It's ${status} now${column}.`, doc);
+      return reply(`Moved ${label(doc)}. It's ${status} now${column}.${body.folder ? filed(doc) : ''}`, doc);
     }),
   );
 
