@@ -42,10 +42,13 @@ test('every tool is listed, with hints for what reads and what deletes', async (
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'add_comment', 'assign_task', 'attach_files', 'complete_task', 'create_task', 'delete_comment', 'delete_task', 'get_task', 'list_my_tasks',
+    'list_projects',
     'move_task', 'pause_task', 'resume_task', 'start_task', 'update_task',
   ]);
   const by = Object.fromEntries(tools.map((t) => [t.name, t]));
   assert.equal(by.list_my_tasks.annotations.readOnlyHint, true);
+  assert.equal(by.list_projects.annotations.readOnlyHint, true);
+  for (const t of [by.create_task, by.move_task]) assert.match(t.inputSchema.properties.folder.description, /list_projects/);
   assert.equal(by.delete_task.annotations.destructiveHint, true);
   assert.equal(by.delete_comment.annotations.destructiveHint, true);
   assert.equal(by.move_task.annotations.destructiveHint, false);
@@ -179,7 +182,7 @@ test('the stdio server starts and lists its tools', async () => {
   const client = new Client({ name: 'smoke', version: '1.0.0' });
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 14);
+  assert.equal(tools.length, 15);
   assert.equal(client.getServerVersion().name, 'task-queue');
   await client.close();
 });
@@ -198,4 +201,44 @@ test('a task names its board as it is now, so moves use the current column names
   // An older Task Queue sends no board: the line is simply left out.
   const { callTool: older } = await connect({ [`GET /my/tasks/${ID}`]: [200, { ...doc({ status: 'QUEUED' }), comments: [] }] });
   assert.equal((await older('get_task', { task: ID })).content[0].text.split('\n')[0], 'TASK-7 "Fix login" is queued.');
+});
+
+test('projects are listed with what to send as folder, in the configured workspace', async () => {
+  const WS = '22222222-2222-4333-8444-555555555555';
+  const OTHER = '33333333-2222-4333-8444-555555555555';
+  const projects = [
+    { id: 'a', path: 'Business Systems', folder: 'Business Systems', parent: null, board: 'Business Systems', is_default: false },
+    { id: 'b', path: 'Business Systems / UNO', folder: 'Business Systems / UNO', parent: 'Business Systems', board: 'Business Systems', is_default: false },
+  ];
+  const routes = { 'GET /my/projects': [200, { projects }], [`GET /my/projects?workspace_id=${WS}`]: [200, { projects: projects.slice(0, 1) }] };
+  const { callTool, seen } = await connect(routes);
+  const all = await callTool('list_projects', {});
+  assert.match(all.content[0].text, /^2 projects\.\n/);
+  assert.match(all.content[0].text, /"folder": "Business Systems \/ UNO"/);
+  assert.equal(seen[0].route, 'GET /my/projects');
+
+  const bound = await connect(
+    { ...routes, [`GET /my/projects?workspace_id=${OTHER}`]: [404, { code: 'NOT_FOUND', message: 'Workspace not found.' }] },
+    { url: BASE, key: 'tqk_test', category: null, workspace: WS },
+  );
+  assert.match((await bound.callTool('list_projects', {})).content[0].text, /^1 project\.\n/);
+  // A workspace that isn't yours keeps Task Queue's own reason, and so does a missing permission.
+  assert.equal((await bound.callTool('list_projects', { workspace_id: OTHER })).content[0].text, 'NOT_FOUND: Workspace not found.');
+  const refused = await connect({ 'GET /my/projects': [403, { code: 'FORBIDDEN', message: 'Listing projects needs the See projects permission in the workspace.' }] });
+  assert.match((await refused.callTool('list_projects', {})).content[0].text, /^FORBIDDEN: .*See projects/);
+  // An older Task Queue has no such address.
+  const older = await connect({});
+  const r = await older.callTool('list_projects', {});
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /can’t list projects through the API yet/);
+});
+
+test('a task says which project it is filed in, by its full path', async () => {
+  const project = 'Business Systems / UNO';
+  const board = { name: 'UNO', path: project, column: 'Queued', columns: ['Pool', 'Queued', 'For QA', 'Done'] };
+  const filed = { ...doc({ status: 'QUEUED' }), comments: [], project, board };
+  const { callTool } = await connect({ [`GET /my/tasks/${ID}`]: [200, filed], 'POST /my/tasks': [201, filed], [`PATCH /my/tasks/${ID}`]: [200, filed] });
+  assert.match((await callTool('get_task', { task: ID })).content[0].text, /^TASK-7 "Fix login" is queued\. On the Business Systems \/ UNO board, in Queued;/);
+  assert.match((await callTool('create_task', { title: 'Fix login', folder: project })).content[0].text, /^Created TASK-7 "Fix login"\. Filed in Business Systems \/ UNO\.\n/);
+  assert.match((await callTool('move_task', { task: ID, folder: project })).content[0].text, /^Moved TASK-7 "Fix login"\. It's queued now\. Filed in Business Systems \/ UNO\.\n/);
 });
